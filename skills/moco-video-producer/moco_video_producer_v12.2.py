@@ -22,6 +22,24 @@ from verify_api import api_verifier
 
 VERSION = "12.2.0"
 
+# 场景匹配规则
+SCENE_MAPPING = {
+    "苹果": "果园",
+    "水果": "果园",
+    "蛋糕": "蛋糕店",
+    "面包": "面包店",
+    "餐饮": "餐厅",
+    "饭店": "餐厅",
+    "火锅": "火锅店",
+    "咖啡": "咖啡馆",
+    "奶茶": "奶茶店",
+    "服装": "服装店",
+    "美妆": "化妆台",
+    "手机": "科技展厅",
+    "电脑": "办公室",
+    "汽车": "停车场",
+}
+
 
 def get_output_dir(topic: str) -> Path:
     """获取输出目录"""
@@ -33,6 +51,14 @@ def get_output_dir(topic: str) -> Path:
         base = Path("/mnt/e/桌面")
     base.mkdir(parents=True, exist_ok=True)
     return base / topic
+
+
+def get_scene_for_topic(topic: str) -> str:
+    """根据主题获取合适场景"""
+    for keyword, scene in SCENE_MAPPING.items():
+        if keyword in topic:
+            return scene
+    return "专业摄影棚"  # 默认场景
 
 
 class MOCOVideoProducer:
@@ -98,13 +124,17 @@ class MOCOVideoProducer:
         return confirm == 'y'
     
     def generate_outline(self, info: Dict[str, Any]) -> str:
-        """生成视频大纲"""
+        """生成视频大纲 - 自动匹配场景"""
         print("\n📝 正在创作视频大纲...")
+        
+        # 获取合适场景
+        scene = get_scene_for_topic(info['topic'])
         
         outline = f"""
 【{info['topic']}】{info['duration']}秒短视频大纲
 
 核心主题：展示{info['topic']}的特点与魅力
+拍摄场景：{scene}
 目标受众：潜在消费者
 视频风格：商业摄影风格，专业质感
 
@@ -134,8 +164,11 @@ class MOCOVideoProducer:
         return choice == 'y'
     
     def generate_scene_prompts(self, info: Dict[str, Any], outline: str) -> List[str]:
-        """生成分镜头脚本（SD2.0 格式）"""
+        """生成分镜头脚本（SD1.5 格式）"""
         print("\n🎬 正在创作分镜头脚本...")
+        
+        # 获取场景
+        scene = get_scene_for_topic(info['topic'])
         
         prompts = []
         if info.get('role'):
@@ -143,15 +176,16 @@ class MOCOVideoProducer:
         else:
             role = ""
         
-        scene_hints = [
-            ("cinematic wide shot", f"{info['topic']}主场景，明亮光线"),
-            ("macro close-up shot", f"{info['topic']}细节特写，柔和光线"),
-            ("medium shot", f"{info['topic']}使用场景，自然光线"),
+        # 根据场景生成连贯的提示词
+        scene_prompts = [
+            ("cinematic wide shot", f"{scene}全景，{info['topic']}在画面中央，明亮光线，专业商业摄影"),
+            ("macro close-up shot", f"{info['topic']}细节特写，柔和光线，质感清晰"),
+            ("medium shot", f"{scene}中景，{info['topic']}使用场景，自然光线"),
         ]
         
         for i in range(info['shots']):
-            shot_type, scene = scene_hints[i % len(scene_hints)]
-            prompt = f"photorealistic, commercial product photography, {shot_type}, {scene}"
+            shot_type, scene_desc = scene_prompts[i % len(scene_prompts)]
+            prompt = f"photorealistic, commercial product photography, {shot_type}, {scene_desc}"
             if role:
                 prompt += f", {role}"
             prompt += ", sharp focus, 8k, high detail, natural color grading, natural lighting"
@@ -163,7 +197,7 @@ class MOCOVideoProducer:
     def confirm_scene_prompts(self, prompts: List[str]) -> bool:
         """确认分镜头脚本"""
         print("\n" + "="*60)
-        print("🎬 分镜头脚本（SD2.0 格式）")
+        print("🎬 分镜头脚本（SD1.5 格式）")
         print("="*60)
         for i, p in enumerate(prompts):
             print(f"\n镜头{i+1}：{p[:100]}...")
@@ -193,7 +227,6 @@ class MOCOVideoProducer:
             more = input("是否还有要上传的图片？(y/n): ").strip().lower()
             if more == 'n':
                 break
-            # TODO: 实际实现需要接收用户发送的图片
             print("  请发送图片...")
         
         return images
@@ -212,10 +245,12 @@ class MOCOVideoProducer:
             try:
                 response = requests.post(endpoint, headers=headers, json=payload, timeout=60)
                 if response.status_code == 200:
-                    url = response.json().get("data", [{}])[0].get("url")
+                    data = response.json()
+                    url = data.get("data", [{}])[0].get("url")
                     if url:
                         image_urls.append(url)
                         print(f"  ✅ 镜头{i+1}参考图生成成功")
+                        print(f"  链接：{url}")
             except Exception as e:
                 print(f"  ❌ 生成失败：{e}")
         
@@ -230,10 +265,11 @@ class MOCOVideoProducer:
         model = self.video_config.get("name", "Doubao-Seedance-1.5")
         model_id = "doubao-seedance-1-5-pro-251215" if "1.5" in model else "doubao-seedance-2-0"
         
+        # 水印设置为 false
         payload = {
             "model": model_id,
             "content": [
-                {"type": "text", "text": f"{self.topic}宣传视频 --duration 5 --watermark true"},
+                {"type": "text", "text": f"{self.topic}宣传视频 --duration 5 --watermark false"},
                 {"type": "image_url", "image_url": {"url": image_url}}
             ]
         }
@@ -252,12 +288,13 @@ class MOCOVideoProducer:
                     status_response = requests.get(status_url, headers=headers, timeout=30)
                     if status_response.status_code == 200:
                         status = status_response.json().get("status", "")
-                        if (attempt + 1) % 1 == 0:
-                            print(f"  生成中... {(attempt+1)*30}秒")
+                        print(f"  生成中... {(attempt+1)*30}秒")
                         if status == "succeeded":
-                            video_url = status_response.json().get("data", {}).get("output", {}).get("video_url")
+                            video_data = status_response.json().get("data", {}).get("output", {})
+                            video_url = video_data.get("video_url")
                             if video_url:
                                 print(f"  ✅ 镜头{shot_index}生成成功")
+                                print(f"  链接：{video_url}")
                                 return video_url
                         elif status == "failed":
                             print(f"  ❌ 镜头{shot_index}生成失败")
